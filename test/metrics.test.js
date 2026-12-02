@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Registry, histogramQuantile, TSDB, AlertRule } from '../docs/metrics.js';
+test('exposition format', () => { const r = new Registry(); const c = r.counter('http_requests_total', 'Requests'); c.inc({ method: 'GET', code: '200' }, 3); const out = r.expose();
+  assert.match(out, /# TYPE http_requests_total counter/); assert.match(out, /http_requests_total\{code="200",method="GET"\} 3/); });
+test('counter cannot decrease; names validated; duplicates rejected', () => { const r = new Registry(); const c = r.counter('a_total', 'x'); assert.throws(() => c.inc({}, -1)); assert.throws(() => r.counter('a_total', 'x')); assert.throws(() => r.gauge('bad-name', 'x')); });
+test('histogram buckets are cumulative', () => { const r = new Registry(); const h = r.histogram('lat', 'l', [0.1, 1]); [0.05, 0.5, 5].forEach(x => h.observe({}, x)); const s = Object.fromEntries(h.samples().map(x => [x.name + (x.labels.le ?? ''), x.value]));
+  assert.equal(s['lat_bucket0.1'], 1); assert.equal(s['lat_bucket1'], 2); assert.equal(s['lat_bucket+Inf'], 3); assert.equal(s.lat_count, 3); assert.ok(Math.abs(s.lat_sum - 5.55) < 1e-9); });
+test('histogram_quantile interpolates', () => { const b = [{ le: 0.1, count: 50 }, { le: 0.5, count: 90 }, { le: 1, count: 100 }, { le: Infinity, count: 100 }]; assert.ok(Math.abs(histogramQuantile(0.5, b) - 0.1) < 1e-9); const p95 = histogramQuantile(0.95, b); assert.ok(p95 > 0.5 && p95 < 1); });
+test('rate handles counter reset', () => { const db = new TSDB(); const r = new Registry(); const c = r.counter('c_total', ''); c.inc({}, 10); db.scrape(r, 0); c.inc({}, 10); db.scrape(r, 10); c.v.get('[]').n = 5; db.scrape(r, 20); assert.equal(db.rate('c_total', 20, 30), (10 + 5) / 20); });
+test('alert pending -> firing -> resolved', () => { let v = true; const a = new AlertRule({ name: 'x', expr: () => v, forSec: 30 }); assert.equal(a.eval(0), 'pending'); assert.equal(a.eval(15), null); assert.equal(a.eval(30), 'firing'); assert.equal(a.eval(45), null); v = false; assert.equal(a.eval(60), 'resolved'); assert.equal(a.state, 'inactive'); });

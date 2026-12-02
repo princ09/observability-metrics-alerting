@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Observability Demo</title><link rel="stylesheet" href="theme.css"></head><body>
+<header><h1>Observability: metrics, quantiles, alerts</h1><span class="sub">A simulated service emits Prometheus-style metrics; we scrape every second, chart them and evaluate alerts. All in your browser.</span></header>
+<main><div class="panel"><div class="row"><button id="err">Inject 30% errors</button><button id="slow">Inject slow responses</button><button id="ok">Back to normal</button></div>
+<div class="cols2"><div><h2>Request rate (req/s)</h2><canvas id="c1" width="420" height="120" style="width:100%"></canvas><h2>p95 latency (s)</h2><canvas id="c2" width="420" height="120" style="width:100%"></canvas></div><div><h2>Alerts</h2><div id="al"></div><h2>Raw exposition</h2><pre id="ex" style="max-height:200px;overflow:auto;font-size:11px"></pre></div></div></div>
+<p class="mut">Source: <a href="https://github.com/princ09/observability-metrics-alerting">github.com/princ09/observability-metrics-alerting</a></p></main>
+<script type="module">
+import {Registry,TSDB,AlertRule,histogramQuantile} from './metrics.js'; const $=i=>document.getElementById(i);
+const reg=new Registry(), req=reg.counter('http_requests_total','Requests'), lat=reg.histogram('http_request_duration_seconds','Latency',[0.05,0.1,0.25,0.5,1]); const db=new TSDB(120); let mode='ok',t=0,rate=[],p95=[];
+const errSeries=()=>db.rate('http_requests_total{code="500"}',t,10), allRate=()=>db.rate('http_requests_total{code="200"}',t,10)+errSeries();
+const rules=[new AlertRule({name:'HighErrorRate (>5%)',forSec:5,expr:()=>{const a=allRate();return a>0&&errSeries()/a>0.05;}}),new AlertRule({name:'HighLatencyP95 (>0.5s)',forSec:5,expr:()=>p95.at(-1)>0.5})]; const log=[];
+function q(){ const b=[...[0.05,0.1,0.25,0.5,1].map(le=>({le,count:0})),{le:Infinity,count:0}]; for(const s of reg.samples()) if(s.name.endsWith('_bucket')){const le=s.labels.le==='+Inf'?Infinity:+s.labels.le; b.find(x=>x.le===le).count+=s.value;} return histogramQuantile(.95,b); }
+setInterval(()=>{ t++; for(let i=0;i<20;i++){ const bad=mode==='err'&&Math.random()<.3; req.inc({code:bad?'500':'200'}); lat.observe({}, mode==='slow'?0.4+Math.random()*0.9:Math.random()*0.2); } db.scrape(reg,t); rate.push(allRate()); const v=q(); p95.push(isNaN(v)?0:v); rate=rate.slice(-60); p95=p95.slice(-60);
+ for(const r of rules){ const ev=r.eval(t); if(ev) log.push(`t=${t}s ${r.name}: ${ev}`); } draw('c1',rate,'#4ade80'); draw('c2',p95,'#f59e0b'); $('al').innerHTML=rules.map(r=>`<div>${r.state==='firing'?'🔴':r.state==='pending'?'🟡':'🟢'} ${r.name} <span class="mut">${r.state}</span></div>`).join('')+'<pre>'+log.slice(-5).join('\n')+'</pre>'; $('ex').textContent=reg.expose(); },1000);
+function draw(id,a,c){ const cv=$(id),x=cv.getContext('2d'); x.clearRect(0,0,cv.width,cv.height); const m=Math.max(...a,0.001)*1.2; x.strokeStyle=c; x.lineWidth=2; x.beginPath(); a.forEach((v,i)=>{const px=i*cv.width/59,py=cv.height-v/m*cv.height; i?x.lineTo(px,py):x.moveTo(px,py);}); x.stroke(); x.fillStyle='#8b93a3'; x.fillText('max '+m.toFixed(2),4,12); }
+$('err').onclick=()=>mode='err'; $('slow').onclick=()=>mode='slow'; $('ok').onclick=()=>mode='ok';
+</script></body></html>
